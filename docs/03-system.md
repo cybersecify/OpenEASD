@@ -99,7 +99,7 @@ writes normalized rows and the graph + every perspective pick it up for free.
 Browser (server-rendered pages, vendored Bulma + HTMX)
        │  Django session cookie
        ▼
-web tier — gunicorn (python:3.12-slim image, no scanner tools)
+web tier — gunicorn (python:3.14-slim image, no scanner tools)
   ├── apps/mvp plain-Django UI (/)     + must-change-password middleware
   ├── WhiteNoise             (static/)
   ├── Django Admin           (/admin/)

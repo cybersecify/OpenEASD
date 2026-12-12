@@ -1,5 +1,5 @@
 # OpenEASD — split images: web (slim, no scanner tools) + worker (Ubuntu, all tools).
-#   web    = python:3.12-slim — server-rendered UI + CSV reports. No scanners.
+#   web    = python:3.14-slim — server-rendered UI + CSV reports. No scanners.
 #   worker = ubuntu:24.04     — DBOS worker + the full, validated scanner matrix
 #                               (nmap NSE, naabu, amass, PD tools, nuclei templates).
 # Worker stays Ubuntu because that is the base the tool matrix was validated on
@@ -75,9 +75,9 @@ RUN go install github.com/lc/gau/v2/cmd/gau@${GAU_VERSION} \
     && (mv /go/bin/${TARGETOS}_${TARGETARCH}/gau /history-tools/ 2>/dev/null || mv /go/bin/gau /history-tools/)
 
 # ===========================================================================
-# WEB runtime — python:3.12-slim. Server-rendered UI (gunicorn). NO scanner tools.
+# WEB runtime — python:3.14-slim. Server-rendered UI (gunicorn). NO scanner tools.
 # ===========================================================================
-FROM python:3.12-slim AS web
+FROM python:3.14-slim AS web
 
 ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     VIRTUAL_ENV=/app/.venv PATH="/app/.venv/bin:/root/.local/bin:${PATH}" \
@@ -122,20 +122,20 @@ CMD ["gunicorn", "openeasd.wsgi:application", "--bind", "0.0.0.0:8000", "--worke
 # ===========================================================================
 # WORKER runtime — ubuntu:24.04. DBOS worker + full scanner matrix.
 # Ubuntu is deliberate: the tools were validated on it. No frontend/WeasyPrint.
-# It ships Ubuntu 24.04's Python (3.12), matching the web image's python:3.12-slim
-# — both tiers run the same Python minor. The worker's base is pinned to the OS the
-# scanner tools were validated on. The code targets requires-python >=3.12, and CI
-# runs the suite on 3.12.
+# Ubuntu 24.04 only ships Python 3.12, so the worker's interpreter is a
+# uv-managed CPython 3.14 (python-build-standalone) instead of the apt one —
+# matching the web image's python:3.14-slim, so both tiers run the same Python
+# minor. The base stays pinned to the OS the scanner tools were validated on.
+# CI runs the suite on 3.14.
 # ===========================================================================
 FROM ubuntu:24.04 AS worker
 
 ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     VIRTUAL_ENV=/app/.venv PATH="/app/.venv/bin:/usr/local/bin:/root/.local/bin:${PATH}" \
-    OPENEASD_ROLE=worker
+    OPENEASD_ROLE=worker UV_PYTHON_INSTALL_DIR=/opt/uv-python
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3.12 python3.12-venv python3-pip \
-    build-essential libffi-dev libssl-dev python3-dev \
+    build-essential libffi-dev libssl-dev \
     curl ca-certificates git nmap libxml2 libxslt1.1 \
     && rm -rf /var/lib/apt/lists/*
 RUN curl -LsSf https://astral.sh/uv/install.sh | sh
@@ -146,7 +146,7 @@ COPY --from=subzy-builder /subzy /usr/local/bin/subzy
 COPY --from=history-builder /history-tools/ /usr/local/bin/
 
 WORKDIR /app
-RUN uv venv /app/.venv
+RUN uv python install 3.14 && uv venv --python 3.14 /app/.venv
 COPY pyproject.toml ./
 COPY apps/ apps/
 COPY openeasd/ openeasd/

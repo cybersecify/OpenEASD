@@ -7,6 +7,18 @@ commits to recover the reasoning.
 
 ## [Unreleased]
 
+### Changed
+- **Python 3.14 everywhere.** `.python-version`, the CI test job and the
+  `security-bump` / `refresh-backports` workflows move from 3.12 to 3.14; the
+  `web` image moves to `python:3.14-slim`. The `worker` / `singleimage` stages
+  stay on Ubuntu 24.04 (the base the scanner tools were validated on) but drop
+  the apt `python3.12` packages for a uv-managed CPython 3.14 installed under
+  `/opt/uv-python`, so both tiers keep running the same Python minor.
+  `requires-python` stays `>=3.12`.
+  **Why:** 3.12 is security-fix-only; 3.14 is the current full-support line. The
+  fast suite passes on 3.14 and the `singleimage` target builds and boots its
+  venv on 3.14.10.
+
 ### Security
 - **Dependency security bumps to clear the `pip-audit` gate.** `django`
   5.2.17 → 5.2.20 (floor raised to `>=5.2.20,<6.0`, still the 5.2 LTS line),
