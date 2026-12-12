@@ -5,7 +5,10 @@ All notable changes to OpenEASD are recorded here. Format loosely follows
 **Why** note on non-obvious changes so reviewers don't have to dig through
 commits to recover the reasoning.
 
-## [Unreleased]
+## [v3.0.2] — 2026-12-12
+
+Maintenance release — Python 3.14 runtime and dependency security bumps. No
+user-facing behavior change.
 
 ### Changed
 - **Python 3.14 everywhere.** `.python-version`, the CI test job and the
