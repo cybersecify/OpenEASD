@@ -135,7 +135,7 @@ git describe --tags --abbrev=0
   - `docker` — **PR-only** build gate (`if: github.event_name == 'pull_request'`): builds the `singleimage` target for `linux/amd64` (no push), warming the `type=gha` cache (`scope=singleimage`). **Skipped on main/tag pushes** — `publish` rebuilds+pushes from that warm cache there.
   - `publish` — builds the `singleimage` target for `linux/amd64` and pushes the **single image** `ghcr.io/cybersecify/openeasd` (one container: embedded Postgres + gunicorn + DBOS worker). `needs: [test]` only (NOT `docker`, which is PR-only and would cascade-skip publish); it's the sole image builder on release. (The 3-tier `web`/`worker` images are no longer published to GHCR — build them locally from the Dockerfile `web`/`worker` targets if you use the 3-tier compose/k8s path.)
 - **Publish triggers:** every push to `main` (`:latest` tag) and `v*` git tags. A tag push emits both the full `:vX.Y.Z` (from `type=ref,event=tag`) and a floating `:vX.Y` major.minor tag (from `type=match,pattern=v\d+\.\d+`) so downstream can pin to a minor line and still get patch updates
-- Runner: `ubuntu-24.04`, Python 3.12, `uv sync --group dev` for deps, no Node or WeasyPrint system libs are installed (no frontend, no PDF)
+- Runner: `ubuntu-24.04`, Python 3.14, `uv sync --group dev` for deps, no Node or WeasyPrint system libs are installed (no frontend, no PDF)
 - **Build provenance:** the `publish` job computes `OPENEASD_VERSION` (git tag for `v*`, else `pyproject.toml` version), `OPENEASD_GIT_SHA` (`github.sha`), and `OPENEASD_BUILD_DATE` (ISO UTC) and passes them as `build-args` to buildx. The Dockerfile bakes them into `ENV` (placed late so they never bust the cache of the heavy layers). Settings read them via `config()` with `dev`/`unknown` defaults for local runs. Surfaced at `GET /health/` (`{status, version, git_sha, build_date}`). The app never self-updates.
 
 ## Commands
@@ -228,7 +228,7 @@ Use Docker Compose:
 docker compose up -d --build
 ```
 - `db` — `postgres:17-alpine` (app data + the DBOS `dbos` schema)
-- `web` — `openeasd-web` image (`python:3.12-slim`): gunicorn, enqueue-only, no scanner tools
+- `web` — `openeasd-web` image (`python:3.14-slim`): gunicorn, enqueue-only, no scanner tools
 - `worker` — `openeasd-worker` image (`ubuntu:24.04`): `dbos_worker` + the full scanner matrix, `--cap-add NET_RAW`
 - The entrypoint is role-aware (`OPENEASD_ROLE`): web migrates, worker waits for migrations then launches.
 - **Two images** (`ghcr.io/cybersecify/openeasd-web` + `-worker`) — the web image carries no offensive tooling.
