@@ -3,7 +3,7 @@
 External Attack Surface Detection platform. Scans domains for network and
 web vulnerabilities using a dynamic workflow engine with auto-registered tools.
 
-## Status (v3.0.1 — 2026-10-14 — plain-Django UI + single image)
+## Status (v3.0.2 — 2026-12-12 — plain-Django UI + single image)
 
 - **v3.0.0 (UI + deploy change):** the served UI is now a **plain-Django,
   server-rendered app** (`apps/mvp` — vendored Bulma CSS + vendored HTMX, Django
@@ -22,9 +22,14 @@ web vulnerabilities using a dynamic workflow engine with auto-registered tools.
   (`docker-compose.dev.yml` + `just deploy-dev`, the bare-metal `install.sh`).
   No behavior change; slightly slimmer image.
 
-- **Released**: v3.0.1 — single image `ghcr.io/cybersecify/openeasd` at
-  `:v3.0.1` / `:v3.0` / `:latest` (embedded PostgreSQL + gunicorn + DBOS worker
-  in one container; Python 3.12; Django 5.2 LTS). The 3-tier `web`/`worker`
+- **v3.0.2 (maintenance):** runtime moved to **Python 3.14** (CI, the `web`
+  image, and a uv-managed CPython 3.14 in the `worker`/`singleimage` stages);
+  dependency security bumps clearing the `pip-audit` gate (django 5.2.20,
+  filelock, dnspython, msgpack, certifi). No behavior change.
+
+- **Released**: v3.0.2 — single image `ghcr.io/cybersecify/openeasd` at
+  `:v3.0.2` / `:v3.0` / `:latest` (embedded PostgreSQL + gunicorn + DBOS worker
+  in one container; Python 3.14; Django 5.2 LTS). The 3-tier `web`/`worker`
   images are no longer published to GHCR — build them locally from the Dockerfile
   `web`/`worker` targets for the compose/k8s path.
 - **Scope**: 30 registered scan tools across 13 pipeline phases; single-user
