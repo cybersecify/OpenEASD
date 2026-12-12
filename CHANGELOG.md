@@ -19,6 +19,15 @@ commits to recover the reasoning.
   fast suite passes on 3.14 and the `singleimage` target builds and boots its
   venv on 3.14.10.
 
+### Security
+- **Dependency security bumps to clear the `pip-audit` gate.** `django`
+  5.2.17 → 5.2.20 (floor raised to `>=5.2.20,<6.0`, still the 5.2 LTS line),
+  `filelock` 3.29.0 → 4.5.1, `dnspython` 2.8.0 → 2.9.2, `msgpack` 1.2.1 → 1.2.4,
+  `certifi` 2026.2.25 → 2026.11.20. Lockfile-only apart from the Django floor.
+  **Why:** `pip-audit` reported 50 known vulnerabilities across these five
+  packages, failing the required Test & Security Scan check on `main` and on
+  every open pull request.
+
 ## [v3.0.1] — 2026-10-14
 
 Maintenance release — documentation reconciled with the v3.0.0 code, plus

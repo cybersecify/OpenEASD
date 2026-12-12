@@ -149,7 +149,7 @@ git describe --tags --abbrev=0
 
 ### Backend
 - Django 5.2 LTS with plain Django views (no DRF, no Celery, no Redis) — pinned to
-  the LTS line (`django>=5.2.17,<6.0`), not floated to non-LTS 6.x
+  the LTS line (`django>=5.2.20,<6.0`), not floated to non-LTS 6.x
 - **No REST API** — removed 2026-10-14. The UI is server-rendered plain Django with **session auth**; CSV export (`/reports/<uuid>/csv/`) is the only HTTP data export (plus `/health/`, `/metrics/`). No JWT, so no token-purge cron.
 - **DBOS** — durable-execution engine for scan execution AND all scheduling, backed by PostgreSQL (its checkpoint tables live in a `dbos` schema in the same DB). Scans are durable workflows whose phases are checkpointed steps, so a crashed/restarted worker RESUMES a scan instead of losing it. Scheduling is DBOS `@scheduled` cron workflows (daily scan, monitoring sweep, user-schedule sweep, stuck-scan watchdog, scan prune) registered by the `dbos_worker` process. Django-Q2 and APScheduler have been fully removed.
 - **WhiteNoise** — serves collected static files (Bulma/HTMX vendor assets) when `DEBUG=False` (Docker/prod); uses `CompressedManifestStaticFilesStorage` for gzip + content-hash fingerprinting
