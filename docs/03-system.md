@@ -99,7 +99,7 @@ writes normalized rows and the graph + every perspective pick it up for free.
 Browser (server-rendered pages, vendored Bulma + HTMX)
        │  Django session cookie
        ▼
-web tier — gunicorn (python:3.14-slim image, no scanner tools)
+web tier — gunicorn (python:3.14-slim image, no scanner binaries)
   ├── apps/mvp plain-Django UI (/)     + must-change-password middleware
   ├── WhiteNoise             (static/)
   ├── Django Admin           (/admin/)
@@ -117,7 +117,7 @@ The engine runs in one of two topologies. **Single image (primary MVP deploy):**
 one container runs embedded PostgreSQL + gunicorn + the DBOS worker under
 `honcho`. **3-tier (privilege-separated / scalable alternative, shown above):**
 three containers/workloads: **db** (`postgres:17-alpine`),
-**web** (UI + synchronous CSV reports; no tools, no `NET_RAW`), **worker**
+**web** (UI + synchronous CSV reports; no scanner binaries, no `NET_RAW`), **worker**
 (DBOS durable execution + the scanner binaries; `NET_RAW`). The web tier only
 *enqueues* scans; the worker *executes* them. Scans are **durable DBOS workflows**
 whose phase groups are checkpointed steps, so a crashed/restarted worker
@@ -162,7 +162,7 @@ cleanly to exactly one layer — see the Core Infrastructure and Tool Apps table
    client ──HTTPS──►  web (gunicorn)  ──enqueue via DBOS queue──►  worker (dbos_worker)
                       python:slim                                   ubuntu:24.04
                       console code paths                            engine + tools code paths
-                      no tools, no NET_RAW                          full scanner matrix, NET_RAW
+                      no binaries, no NET_RAW                       full scanner matrix, NET_RAW
                               └──────────────► db (postgres:17-alpine) ◄──────────────┘
                                                app data + DBOS checkpoints
 ```
@@ -263,11 +263,12 @@ default Full Scan — no core files change.
 
 ```
 apps/<tool>/
-    apps.py       — AppConfig with tool_meta (label, runner, phase, phase_group, requires, produces_findings, active)
-    models.py     — empty (data goes to apps/core/data/assets|web_assets|findings)
+    apps.py       — AppConfig with tool_meta (label, runner, phase, phase_group, requires, produces_findings, active; optional quick_recon, verifier, core)
+    models.py     — empty (data goes to apps/core/data/assets|web_assets|findings); amass/naabu/subfinder hold one config model each
     scanner.py    — thin orchestrator: collect → analyze → save
     collector.py  — runs binary / probes; returns raw data (no DB writes)
     analyzer.py   — parses raw data; builds Asset / Finding objects
+                    (domain_security / domain_probe are the exceptions: no collector/analyzer split)
 ```
 
 **30 registered tools** (29 user-selectable; `service_detection` is auto-injected
@@ -299,8 +300,8 @@ they're safe to run concurrently under low memory — it mixes passive and
 active tools and includes the heavier `tldsquatting`.
 
 Crossing that light/deep split with the passive/active axis gives four named
-scan modes (plus Custom, for an arbitrary tool subset), presented as a 2×2
-matrix on the Start-Scan page: Passive Scan Light (passive, light), Passive Scan
+scan modes (plus Custom, which picks any other saved workflow), presented as a 2×2
+matrix on the domain-detail page (scan start is a POST to `/scan/start/`, not a page): Passive Scan Light (passive, light), Passive Scan
 Deep (passive, deep), Active Light (active, light), Full Scan (active, deep). The
 authorization boundary still runs along the passive/active axis only — both
 passive-row modes need no `DomainAuthorization`, both active-row modes do.
@@ -311,8 +312,9 @@ excluding the heavy engines (nmap, nuclei/nuclei_network, katana, amass, and
 the rest of the deep-only tool set).
 
 Binaries: ProjectDiscovery tools (`subfinder`/`dnsx`/`naabu`/`httpx`/`katana`/
-`nuclei`) + `amass`, `gitleaks`, `subzy`, `gau` are pinned static binaries;
+`nuclei`/`alterx`) + `amass`, `gitleaks`, `subzy`, `gau` are pinned static binaries;
 `nmap` is the one distro package. All live only in the **worker** image.
+(`cloud_enum` is a Python package, pip-installed from its upstream git into both images.)
 
 **Brand Threat FP reduction (tldsquatting):** every registered lookalike is
 classified against a passive target baseline (NS operator + RDAP registrant)
@@ -331,7 +333,7 @@ list preserved for audit); only `threat` stays an individual finding, so
 
 ```
 Domain
-  └── Subdomain  (source: seed | subfinder | amass | alterx | dnsx)
+  └── Subdomain  (source: seed | subfinder | amass | alterx)
         └── IPAddress  (public only; private/loopback/link-local/AWS-metadata filtered)
               └── Port  (is_web=True|False set by service_detection)
                     └── URL  (from httpx; SNI-matched)
@@ -368,7 +370,7 @@ scan start (`apps/mvp` view; authorization gate: active tools need DomainAuthori
         → prepare_session_assets       # Python-side DNS resolution of the apex
         → for group in phase_groups:   #   each phase group = a checkpointed @DBOS.step (→ resumable)
               run_phase_group_for_session
-        → finalize_session_by_id       # count findings → deltas → coverage → insights → AI → alerts → status
+        → finalize_session_by_id       # count findings → coverage → status → deltas → insights → rollups/verify → AI → alerts
 ```
 
 `_finalize_session` order: build deltas → coverage/WAF regression → `build_insights`
@@ -401,8 +403,8 @@ gated by `FINDING_VERIFICATION_ENABLED`) → issue-register rollup
    CDN/Cloudflare-fronted hosts.
 4. **dnsx filters to public IPs** — private/loopback/link-local/AWS-metadata IPs
    dropped before any port scanning.
-5. **Delta detection** compares all findings of the current completed scan against
-   the previous completed scan for the same domain; subscans are excluded from the
+5. **Delta detection** compares all findings of the current scan against
+   the previous completed or partial scan for the same domain; subscans are excluded from the
    "previous scan" lookup.
 6. **Duplicate-scan protection** is the `uniq_active_scan_per_domain` partial unique
    constraint + an if-active check (Postgres); `service_detection` (active nmap -sV)
@@ -424,7 +426,7 @@ the pipeline's phase *order*.
 | The unit | `Workflow` + `WorkflowStep` (DB rows) | fixed 13 phases + dataflow models |
 | Mutable? | ✅ dynamic — user-configurable | ❌ fixed — hardcoded `tool_meta["phase"]` |
 | Lives in | `apps/core/engine/workflows/` (models, runner, registry) | `tool_meta` phases + `apps/core/engine/scans/pipeline.py` |
-| Example control | enable/disable tools; Full / Passive / custom workflows | `dnsx`(3)→`naabu`(5)→`httpx`(8): IPs before ports before web probing |
+| Example control | enable/disable tools; Full / Passive / custom workflows | `dnsx`(4)→`naabu`(6)→`httpx`(9): IPs before ports before web probing |
 
 A workflow can enable/disable tools and set their *intra-phase* `order`, but can
 **never** move a tool to a different phase or reorder the phases — the phase
@@ -474,7 +476,7 @@ Finding-producing tools write to `apps/core/data/findings/Finding`:
 ```python
 Finding
   session      FK → ScanSession
-  source       str   # tool label from tool_meta (e.g. "nmap", "tls_checker")
+  source       str   # tool app label = registry key (e.g. "nmap", "tls_checker")
   check_type   str   # tool-specific slug (e.g. "cve", "weak_cipher", "no_spf")
   check_id     str   # stable per-rule identity (Issue key)
   severity     enum  # critical | high | medium | low | info
@@ -548,7 +550,7 @@ independently. See CLAUDE.md for the full rationale + pros/cons.
 
 ```
 db      postgres:17-alpine                          — app data + the DBOS `dbos` schema
-web     (Dockerfile target: web, slim)              — gunicorn; UI + CSV reports; enqueue-only; no tools
+web     (Dockerfile target: web, slim)              — gunicorn; UI + CSV reports; enqueue-only; no scanner binaries (only the pip-installed `cloud_enum` package)
 worker  (Dockerfile target: worker, ubuntu)         — dbos_worker + full scanner matrix; --cap-add NET_RAW
 ```
 
@@ -585,4 +587,5 @@ consent/`DomainAuthorization` gate applies to scheduled scans too.
 | Daily scan | `SCAN_DAILY_HOUR:SCAN_DAILY_MINUTE` (02:00) | Full scan of all authorized active domains |
 | Per-domain monitoring | 6h / 12h / 24h / 48h / weekly | Configurable per domain; a DBOS sweep computes due-ness |
 | User-schedule sweep | — | Fires `once`/`recurring` user-scheduled scans (`ScheduledScan` rows) |
-| Stuck-scan watchdog | Every 15 min | Reaps `running` scans past `SCAN_TIMEOUT_MINUTES` and orphaned `pending` scans past `SCAN_PENDING_TIMEOUT_MINUTES` as `partial`/`failed` |
+| Stuck-scan watchdog | Every 15 min | Reaps `running` scans past `SCAN_TIMEOUT_MINUTES` or with no progress heartbeat for `SCAN_NO_PROGRESS_MINUTES`, and orphaned `pending` scans past `SCAN_PENDING_TIMEOUT_MINUTES`, as `partial`/`failed`; then cancels orphaned DBOS scan workflows |
+| Scan prune | 03:30 daily (`SCAN_PRUNE_CRON`) | Prunes old scan history; a no-op unless `SCAN_RETENTION_ENABLED` |

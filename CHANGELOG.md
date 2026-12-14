@@ -5,6 +5,26 @@ All notable changes to OpenEASD are recorded here. Format loosely follows
 **Why** note on non-obvious changes so reviewers don't have to dig through
 commits to recover the reasoning.
 
+## [Unreleased]
+
+### Changed
+- **Docs reconciled with the current code.** `README.md`, `CONTRIBUTING.md`,
+  `SECURITY.md`, `CLAUDE.md`, `docs/02-domain.md`, `docs/03-system.md`,
+  `docs/06-coding.md` and `docs/OPERATIONS.md` corrected where they had drifted:
+  Python 3.14 in the runbook; the five CI jobs and real triggers (PRs, weekly
+  schedule, docs-only pushes skipped); the DBOS scheduler section (five crons,
+  `ScheduledJob` toggles, legacy no-op setup functions); the real URL routes; the
+  passive-bypass rule (there is no `schedule_type`); phase numbers and the
+  active-tool list (`js_secrets`); the Kubernetes flow (secret applied
+  out-of-band, hosts and `DB_PASSWORD` in the secret, 3-tier images built
+  locally — the removed `just deploy-dev` recipe is no longer referenced);
+  env-var defaults; test counts.
+  **Why:** several README feature claims described things the plain-Django UI
+  does not expose (asset-inventory browsing, notification config and AI consent
+  in the UI, one-time/recurring schedule creation, manual subscans, per-scan tool
+  picking, the Issue Register in the CSV) — left over from the removed REST API
+  and SPA. The docs now say what is actually reachable. No code change.
+
 ## [v3.0.2] — 2026-12-12
 
 Maintenance release — Python 3.14 runtime and dependency security bumps. No

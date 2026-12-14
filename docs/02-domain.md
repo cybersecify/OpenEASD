@@ -193,9 +193,9 @@ Finalized**, which triggers the promotion from raw observation to enduring fact.
 | **Scan Started** | The observation began; the Scan is now in progress. |
 | **Phase Completed** | A phase of the observation finished and was durably recorded, so the observation can resume from there if interrupted. |
 | **Scan Finalized** | The observation reached a terminal outcome; its coverage and result are settled — **and the promotion chain below fires.** |
-| ↳ **Assets Promoted / Issues Promoted** | Raw observations become enduring facts: the asset inventory is updated, and findings are promoted into the issue register. |
 | ↳ **Delta Detected** / **Coverage Regressed** | Differences from the previous observation, and any drop in how much could be reached, are recorded. |
 | ↳ **Insights Built** | The exposure score and summaries are computed. |
+| ↳ **Assets Promoted / Findings Verified / Issues Promoted** | Raw observations become enduring facts: the asset inventory is updated, findings are deterministically re-checked, and findings are promoted into the issue register. |
 | ↳ **Post-scan Analysis Completed** | Optional AI triage and summaries are produced (they never create findings). |
 | ↳ **Alert Dispatched** | Interested parties are notified — at most once per settled scan. |
 | ↳ **Agent Step Decided** | If enabled, a bounded automated follow-up decides to observe further, flag, or stop. |

@@ -134,11 +134,13 @@ git describe --tags --abbrev=0
 ```
 
 ## CI/CD (GitHub Actions)
-- Pipeline: `.github/workflows/ci.yml` — runs on every push to `main` and `v*` tags
-- **4 jobs (test, docker, publish, release):**
+- Pipeline: `.github/workflows/ci.yml` — runs on every pull request, every push to `main` (docs-only pushes skipped via `paths-ignore`), `v*` tags, and a weekly schedule (Mondays 06:00 UTC, refreshes the baked nuclei templates in `:latest`)
+- **5 jobs (test, docker, frontend, publish, release):**
   - `test` — ruff (lint), pytest (fast, excludes `test_domain_security.py`) against a **`postgres:17-alpine` service container** (DB_* env) with a **coverage gate** (`--cov-fail-under=80`; config in `[tool.coverage.run]`, ~83% currently), bandit (SAST), pip-audit (CVE scan)
   - `docker` — **PR-only** build gate (`if: github.event_name == 'pull_request'`): builds the `singleimage` target for `linux/amd64` (no push), warming the `type=gha` cache (`scope=singleimage`). **Skipped on main/tag pushes** — `publish` rebuilds+pushes from that warm cache there.
   - `publish` — builds the `singleimage` target for `linux/amd64` and pushes the **single image** `ghcr.io/cybersecify/openeasd` (one container: embedded Postgres + gunicorn + DBOS worker). `needs: [test]` only (NOT `docker`, which is PR-only and would cascade-skip publish); it's the sole image builder on release. (The 3-tier `web`/`worker` images are no longer published to GHCR — build them locally from the Dockerfile `web`/`worker` targets if you use the 3-tier compose/k8s path.)
+  - `frontend` — **PR-only legacy no-op shim** ("Frontend Build"). The React SPA is gone, but `main`'s branch protection still requires a "Frontend Build" status check; this job just echoes and passes so PRs can merge. Remove it once that required check is dropped from branch protection.
+  - `release` — **tag-only** (`needs: [publish]`): creates or updates the GitHub Release for `vX.Y.Z` from that version's `CHANGELOG.md` section (falls back to auto-generated notes if the section is missing — so the release commit must rename `[Unreleased]` to `[vX.Y.Z]` before tagging).
 - **Publish triggers:** every push to `main` (`:latest` tag) and `v*` git tags. A tag push emits both the full `:vX.Y.Z` (from `type=ref,event=tag`) and a floating `:vX.Y` major.minor tag (from `type=match,pattern=v\d+\.\d+`) so downstream can pin to a minor line and still get patch updates
 - Runner: `ubuntu-24.04`, Python 3.14, `uv sync --group dev` for deps, no Node or WeasyPrint system libs are installed (no frontend, no PDF)
 - **Build provenance:** the `publish` job computes `OPENEASD_VERSION` (git tag for `v*`, else `pyproject.toml` version), `OPENEASD_GIT_SHA` (`github.sha`), and `OPENEASD_BUILD_DATE` (ISO UTC) and passes them as `build-args` to buildx. The Dockerfile bakes them into `ENV` (placed late so they never bust the cache of the heavy layers). Settings read them via `config()` with `dev`/`unknown` defaults for local runs. Surfaced at `GET /health/` (`{status, version, git_sha, build_date}`). The app never self-updates.
@@ -236,7 +238,7 @@ docker compose up -d --build
 - `web` — `openeasd-web` image (`python:3.14-slim`): gunicorn, enqueue-only, no scanner tools
 - `worker` — `openeasd-worker` image (`ubuntu:24.04`): `dbos_worker` + the full scanner matrix, `--cap-add NET_RAW`
 - The entrypoint is role-aware (`OPENEASD_ROLE`): web migrates, worker waits for migrations then launches.
-- **Two images** (`ghcr.io/cybersecify/openeasd-web` + `-worker`) — the web image carries no offensive tooling.
+- **Two images** (`openeasd-web` + `openeasd-worker`, built locally from the Dockerfile `web`/`worker` targets — no longer published to GHCR) — the web image carries no offensive tooling.
 - `--cap-add NET_RAW` — required on the worker for nmap raw socket scanning
 - `restart: unless-stopped` — survives server reboots
 - **RAM: 2 GB min / 4 GB recommended.** nuclei + amass are memory-hungry and the
@@ -306,8 +308,10 @@ k8s/
 **Image pinning (deterministic promote + rollback):** the Deployments carry
 **bare image names** (`ghcr.io/cybersecify/openeasd-{web,worker}`, no tag); the
 version is set only by `kustomization.yaml` `images[].newTag`. To promote a
-release, smoke-test the published `:vX.Y.Z` image first (`OPENEASD_TAG=vX.Y.Z
-just deploy-dev`), then bump `newTag` to that version and `kubectl apply -k k8s/`.
+release, build and smoke-test the `web`/`worker` images for `vX.Y.Z` first (they are
+not published to GHCR — build them from the Dockerfile targets and push to your own
+registry; the old `just deploy-dev` recipe was removed), then bump `newTag` to that
+version and `kubectl apply -k k8s/`.
 Rollback = set `newTag` back and re-apply. `imagePullPolicy: IfNotPresent` +
 immutable tags make this reproducible. Never pin prod to `:latest`. Enforced by
 `test_k8s_manifests.py::test_images_pinned_to_release_tag` (newTag must be `vX…`).
@@ -358,11 +362,12 @@ Don't enable the `ingress` addon if the host already runs Caddy on :80/:443 — 
 ### Scheduler
 - Daily scan runs at `SCAN_DAILY_HOUR:SCAN_DAILY_MINUTE` (uses `TIME_ZONE` in settings, default 02:00)
 - Configured via env vars: `SCAN_DAILY_HOUR`, `SCAN_DAILY_MINUTE`
-- **Auto-scan consent gate:** `daily_scan` and per-domain monitoring only scan domains with a `DomainAuthorization` record (`is_active=True, authorization__isnull=False`); `run_monitoring_scan` re-checks at run time. The scheduler cannot bypass the authorization gate the manual API/UI already enforce. (Scheduled scans always run the default active Full Scan workflow, so the gate always applies to them — the passive-scan exemption below is manual/`now`-only.)
-- **`SCHEDULED_SCANS_ENABLED`** (env, default `True`) is the master switch for unattended scanning. When `False`, `setup_core_schedules()` registers only the hygiene jobs (watchdog + token purge) and removes any existing `daily_scan`/`monitor_*` schedules on startup — this is how a deployment is made durably manual-only (set in `k8s/configmap.yaml`). Manual/API scans are unaffected.
-- Schedule history visible in Django admin under "Django Q" → "Scheduled tasks"
+- **Auto-scan consent gate:** `daily_scan` and per-domain monitoring only scan domains with a `DomainAuthorization` record (`is_active=True, authorization__isnull=False`); `run_monitoring_scan` re-checks at run time. The scheduler cannot bypass the authorization gate the manual UI already enforces. (Scheduled scans always run the default active Full Scan workflow, so the gate always applies to them — the passive-scan exemption below applies to manual scans only.)
+- **`SCHEDULED_SCANS_ENABLED`** (env, default `True`) is the master switch for unattended scanning. When `False`, the three scan crons (`scheduled_daily_scan`, `scheduled_monitoring_sweep`, `scheduled_user_scans_sweep`) still tick but return immediately (`_scheduled_scans_enabled()` guard in `apps/core/engine/durable/workflows.py`); the hygiene crons (`scheduled_watchdog`, `scheduled_scan_prune`) keep running — this is how a deployment is made durably manual-only (set in `k8s/configmap.yaml`). Manual scans are unaffected.
+- **Five `@DBOS.scheduled` crons** (`apps/core/engine/durable/workflows.py`): daily scan (`SCAN_DAILY_*`), monitoring sweep (`MONITORING_SWEEP_CRON`, default every 15 min), user-schedule sweep (`USER_SCHEDULE_SWEEP_CRON`, every minute), watchdog (`WATCHDOG_CRON`, every 15 min — `reap_stuck_scans` then `reap_orphaned_scan_workflows`), scan prune (`SCAN_PRUNE_CRON`, 03:30 — no-op unless `SCAN_RETENTION_ENABLED`).
+- Each cron dispatches through `scheduler.dispatch_scheduled(name, fn)`, so its `ScheduledJob` row (`apps/core/engine/scans/models.py`, editable in Django admin) can enable/disable it at runtime and records `last_run_at`.
 - Scheduler code lives in `apps/core/engine/scheduler/scheduler.py`
-- `setup_core_schedules()` called from `apps/core/engine/scheduler/apps.py` → `SchedulerConfig.ready()`
+- `setup_core_schedules()` and `sync_domain_monitoring_jobs()` are **legacy no-ops** kept so old callers stay valid; `SchedulerConfig` has no `ready()` hook — nothing is registered at Django startup.
 - The DBOS `@scheduled` cron workflows register only in the `dbos_worker` process (they are decorators applied when the worker imports `apps/core/engine/durable/workflows`) — never in gunicorn workers
 
 ## External binary tools
@@ -412,7 +417,7 @@ Django labels are unchanged — the nesting is organisational only (import paths
 | `web_assets/` | `web_assets` | Web assets: URL |
 | `service_detection/` | `service_detection` | Enriches Port.service + Port.is_web via nmap -sV |
 | `findings/` | `findings` | Unified **raw** `Finding` model (per-scan) — all finding-producing tools write here (browsed in the `apps/mvp` scan-detail findings table) |
-| `issues/` | `issues` | Persistent, cross-scan **`Issue`** register (the deduped promotion of Findings) — populated by a finalize rollup, mirrors `asset_inventory`. `issue_key = (check_id, target)` — title-independent, so a reworded title keeps the same Issue (register item 2). **Triage persists here across scans** — `status` **+ `assigned_to` + `resolution_note`** (the full triage record, not on the disposable `Finding`; #517), written via the service layer / Django admin **and the `apps/mvp` Issues page** (`/issues/`, inline triage via `/issues/<id>/update/`). Split out of `findings` (D-017); keeps table `findings_issue` |
+| `issues/` | `issues` | Persistent, cross-scan **`Issue`** register (the deduped promotion of Findings) — populated by a finalize rollup, mirrors `asset_inventory`. `issue_key = (check_id, target)` — title-independent, so a reworded title keeps the same Issue (register item 2). **Triage persists here across scans** — `status` **+ `assigned_to` + `resolution_note`** (the full triage record, not on the disposable `Finding`; #517), written via the service layer **and the `apps/mvp` Issues page** (`/issues/`, inline triage via `/issues/<id>/update/`). Split out of `findings` (D-017); keeps table `findings_issue` |
 | `asset_inventory/` | `asset_inventory` | Persistent, deduplicated `Asset` inventory (domain-scoped, first/last-seen + status) — populated by a fail-graceful rollup at finalize; `Finding.asset` links findings to it. Spec: `docs/specs/2026-09-06-asset-centric-inventory.md` (PR1: model + rollup + backfill) |
 | `scans/` | `scans` | ScanSession, ScanDelta, pipeline orchestrator |
 | `workflows/` | `workflow` | Workflow CRUD, dynamic runner, tool registry |
@@ -464,7 +469,7 @@ class MyToolConfig(AppConfig):
     tool_meta = {
         "label": "My Tool",
         "runner": "apps.my_tool.scanner.run_my_tool",
-        "phase": 7,
+        "phase": 8,
         "phase_group": "Network Exposure",
         "requires": ["naabu"],
         "produces_findings": True,
@@ -595,7 +600,7 @@ the registry via `get_tool_active()` and `is_passive_tool_set(tools)`.
   `DomainAuthorization`.**
   Active tools: `domain_probe`, `amass`, `takeover_check`, `naabu`,
   `service_detection`, `nmap`, `tls_checker`, `ssh_checker`, `nuclei_network`,
-  `httpx`, `katana`, `nuclei`, `web_checker`.
+  `httpx`, `katana`, `nuclei`, `web_checker`, `js_secrets`.
 
 **Default is active.** `tool_meta` omitting `"active"` is treated as active — a
 missing flag can never let a scanner probe an unauthorized target.
@@ -609,10 +614,10 @@ were split into `apps/domain_probe` (active). A tool with ANY code path that tou
 the target is active; keeping those paths isolated lets the passive DNS/email/RDAP
 intelligence run in a no-auth passive scan.
 
-**Authorization rule (enforced at scan start in `apps/mvp/views.py::scan_start`):** a `schedule_type="now"` scan
-whose resolved workflow contains **only passive tools** bypasses the
-`DomainAuthorization` gate. Any active tool, a bare `now` scan (default = active
-Full Scan), or any scheduled (`once`/`recurring`) scan keeps the gate. The
+**Authorization rule (enforced at scan start in `apps/mvp/views.py::scan_start`):** a manual scan
+whose chosen workflow contains **only passive tools** (`_workflow_is_passive`) bypasses the
+`DomainAuthorization` gate. Any active tool keeps the gate, and every scheduled scan
+(daily / monitoring — always the active Full Scan) is gated in the scheduler. The
 subscan path applies the same rule: an active-tool subscan requires
 authorization for the parent scan's domain.
 
@@ -648,8 +653,8 @@ subset:
 The authorization boundary runs along the passive/active axis, not the
 light/deep one: both passive-row modes (Passive Scan Light, Passive Scan Deep) bypass
 `DomainAuthorization` per the rule above; both active-row modes (Active Light,
-Full Scan) require it, as does Custom whenever the selected tools include any
-active one. The scan-start UI (`apps/mvp/views.py`) renders
+Full Scan) require it, as does Custom (any other saved workflow) whenever its tools include any
+active one. The domain-detail page (`apps/mvp/views.py::domain_detail`; scan start itself is a POST-only view) renders
 the four named cells as a 2×2 grid via `_scan_modes()`, which binds each
 `SCAN_MODE_DEFS` entry to its predefined workflow by name and derives
 `needs_auth` from the workflow's tool set (`is_passive_tool_set`); a cell whose workflow doesn't exist yet
@@ -722,7 +727,7 @@ every Cloudflare call → AIInvocation audit row (metadata only, never prompt/re
 ### Key design rules
 1. **Tools never import from each other.** Shared data flows through `apps/core/data/assets/`, `apps/core/data/web_assets/`, and `apps/core/data/findings/`.
 2. **Tools self-register.** Add `tool_meta` to AppConfig + add to `INSTALLED_APPS`. No other core files to touch.
-3. **Port.is_web** classifies ports. Set by `service_detection` (Phase 6) based on nmap -sV service name. Used by nmap to skip web ports (`is_web=False` only). tls_checker probes all ports — including HTTPS (port 443).
+3. **Port.is_web** classifies ports. Set by `service_detection` (Phase 7) based on nmap -sV service name. Used by nmap to skip web ports (`is_web=False` only). tls_checker probes all ports — including HTTPS (port 443).
 4. **dnsx filters to public IPs only.** Private/loopback/link-local/AWS metadata IPs dropped.
 5. **httpx feeds subdomain:port pairs, not IP:port pairs.** Cloudflare/CDN-fronted services need SNI matching.
 6. **nmap only scans non-web ports** (`Port.objects.filter(is_web=False)`).
@@ -840,7 +845,7 @@ gate is consent + keys, never workflow membership.
   `max_subscans_per_scan`; denial/failure/revocation terminal. Agent subscans
   go only through `create_subscan_session` with `triggered_by="agent"`, and
   `guard.gate_subscan_tools` re-checks `is_passive_tool_set` +
-  `DomainAuthorization` at the agent's dispatch boundary (the API-layer gate
+  `DomainAuthorization` at the agent's dispatch boundary (the view-layer gate
   does not cover internal callers).
 - **Safety invariants (all tested):** AI-off ⇒ scans byte-identical to pre-AI;
   no active agent subscan without DomainAuthorization; `AIInvocation` audit
@@ -854,17 +859,20 @@ gate is consent + keys, never workflow membership.
 ### UI (`apps/mvp`, served at `/`, Django session auth)
 ```
 /                       — dashboard
-/login  /logout         — session login / logout
-/change-password        — forced when must_change_password (MustChangePasswordMiddleware)
-/domains/…              — list / detail / add / authorize / monitoring / delete
-/scans/…                — start (2×2 modes + custom workflow), history, detail
-                          (HTMX progress partial polled every 3s, stop, findings filters)
+/login/  /logout/       — session login / logout
+/change-password/       — forced when must_change_password (MustChangePasswordMiddleware)
+/activity/              — dashboard activity partial (HTMX)
+/domains/…              — list, add/, <name>/ detail, <name>/authorize/, <name>/monitoring/, <name>/delete/
+/scans/                 — scan history
+/scan/start/            — start (2×2 modes + custom workflow)
+/scan/<uuid>/           — detail (findings filters); progress/ = HTMX partial polled every 3s; cancel/ = stop
 /findings/              — all findings across scans (severity / verification / source filters)
 /issues/                — persistent Issue register; inline triage (status / assignee / note) via /issues/<id>/update/
 /reports/<uuid>/csv/    — CSV export (session auth)
+/health/  /metrics/     — unauthenticated probe; opt-in Prometheus exporter
 /admin/                 — Django admin
 ```
-Unknown paths redirect to the dashboard (the SPA catch-all was removed). Exact route
+Unknown paths redirect to the dashboard (`catch_all` in `openeasd/urls.py`; the SPA catch-all was removed). Exact route
 names live in `apps/mvp/urls.py`.
 
 ### REST API — REMOVED
@@ -910,8 +918,9 @@ No `/api/` routes exist. The only HTTP data export is `GET /reports/<uuid>/csv/`
 | `tests/unit/test_render_pipeline_diagram.py` | 12 | `render_pipeline_diagram` — build_structure covers every registry tool (drift guard), counts consistent, groups min-phase ordered, active flags match registry, html/text/json renderers + `-o` file write |
 | `tests/unit/test_monitoring.py` | 17 | sync_domain_monitoring_jobs, per-domain monitoring, authorization gate |
 | `tests/unit/test_naabu.py` | 10 | JSON parser, FK to IPAddress |
-| `tests/unit/test_nmap.py` | 26 |
-| `tests/unit/test_nmap_backports.py` | 16 | Backport-aware CVE demotion engine — Debian/Ubuntu version compare, check_backport, `protocol 2.0` false-positive guard | Severity mapping, vulners XML parser, web/non-web exclusion, backport matching |
+| `tests/unit/test_nmap.py` | 26 | Severity mapping, vulners XML parser, web/non-web exclusion, backport matching |
+| `tests/unit/test_nmap_backports.py` | 16 | Backport-aware CVE demotion engine — Debian/Ubuntu version compare, check_backport, `protocol 2.0` false-positive guard |
+| `tests/unit/test_alpine_secdb.py` | 3 | Alpine secdb backport source (`apps/nmap/sources/alpine_secdb.py`) — happy-path parse, malformed JSON, network error |
 | `tests/unit/test_notifications.py` | 41 | NotificationConfig, Slack/Teams alerts, alert-history API, AI summary block/fact (absent = payload byte-identical), alert idempotency on finalize replay (skip when already sent, retry when only failed), "N new since last scan" line/fact (counts only alerted new findings, absent = byte-identical) |
 | `tests/unit/test_nuclei.py` | 33 | CVE parsing, severity, dedup, URL linking, collector, honest UA |
 | `tests/unit/test_nuclei_network.py` | 28 | Network-template parsing, non-web targeting, collector |
@@ -945,6 +954,8 @@ No `/api/` routes exist. The only HTTP data export is `GET /reports/<uuid>/csv/`
 | `tests/unit/test_insights_builder.py` | 4 | FindingTypeSummary prune only when aggregation_complete |
 | `tests/unit/test_exposure_score.py` | 38 | Exposure Score — formula (clean=0, weights, saturation cap), grade bands, trend delta (up/down/flat/no-baseline), builder populates ScanSummary, insights + dashboard API fields, (PDF report exposure-block test removed with PDF reports) |
 | `tests/unit/test_web_checker.py` | 58 | Headers, cookies, CORS, disclosure, collector; security.txt (RFC 9116) — expires parsing, SPA-catch-all guard, missing=info/expired=low findings, reachable-vs-absent (unreachable ⇒ no false "missing"), apex-only collection + fail-graceful |
+| `tests/unit/test_active_light.py` | 5 | Active Light workflow drift lock — exact membership, non-default, contains active tools (authorization preserved), excludes every heavy engine |
+| `tests/unit/test_check_id.py` | 9 | `Finding.check_id` stable per-rule identity — `{source}:{check_type}` backfill at finalize for granular tools, explicit per-rule ids for coarse + CVE/secret tools not clobbered by the backfill |
 | `tests/unit/test_passive_scan.py` | 27 | registry `active` classification (domain_security passive / domain_probe active), `is_passive_tool_set`, Credential Exposure grouping, Passive Scan Deep workflow all-passive invariant, passive-scan auth-gate bypass + active-scan gate, subscan gate |
 | `tests/unit/test_workflow_runner.py` | 38 | run_workflow, naabu-gated service_detection injection, step failure, cancellation, phase parallelism (concurrent same-phase; LOW_MEMORY serialises heavy phases but light phase-1 tools still parallel); **H5 resume idempotency** (crash-resume re-run deletes the tool's stale Findings first → no duplicates; completed tool not re-run; first run normal) |
 | `tests/unit/test_default_workflow.py` | 5 | Full Scan is the default workflow covering every registered non-core tool (29), idempotent gap-fill; `test_full_scan_covers_every_registered_tool` fails CI on any gap |

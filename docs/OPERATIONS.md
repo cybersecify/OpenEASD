@@ -27,7 +27,7 @@ Scans only actually *execute* when the worker is up.
 | Need | Version | Notes |
 |---|---|---|
 | PostgreSQL | 17 | The app is Postgres-only (no SQLite). `brew services start postgresql@17` |
-| Python (via [uv](https://docs.astral.sh/uv/)) | **3.12** | pinned in `.python-version`; `uv` installs it for you |
+| Python (via [uv](https://docs.astral.sh/uv/)) | **3.14** | pinned in `.python-version` (`requires-python` stays `>=3.12`); `uv` installs it for you |
 | Scanner binaries | — | subfinder, nmap, nuclei, … — only needed to run *active scans*, not for UI dev |
 
 (No Node / frontend toolchain — the UI is server-rendered Django with vendored
@@ -47,7 +47,7 @@ cp .env.example .env
 
 # 3. Install deps + apply migrations (the UI is server-rendered — no frontend build)
 make setup        # or: just setup
-#    → uv sync --group dev      (Python env on 3.12)
+#    → uv sync --group dev      (Python env on 3.14)
 #    → manage.py migrate        (needs Postgres running)
 
 # 4. Create your admin login (native dev has no auto-admin; that's Docker-only)
@@ -131,7 +131,7 @@ just ci           # green here = green in GitHub CI. Don't proceed on red.
 CHANGELOG `[Unreleased]` and cut **one** tagged release for the batch:
 
 ```bash
-git tag vX.Y.Z && git push origin vX.Y.Z    # GHCR builds :vX.Y.Z (web + worker)
+git tag vX.Y.Z && git push origin vX.Y.Z    # GHCR builds the single image :vX.Y.Z + :vX.Y
 ```
 
 **3 — Smoke-test the REAL image (closes the "native ≠ image" gap).** Before
@@ -140,12 +140,21 @@ image-only issues (a missing binary in the worker image, entrypoint/env,
 migrations under the real image) that native dev can't:
 
 ```bash
-OPENEASD_TAG=vX.Y.Z just deploy-dev     # pulls & runs ghcr.io/…:vX.Y.Z
-# → http://localhost:8000 : login, run one scan, check the feature. Then `just down`.
+docker run -d --name openeasd-smoke -p 8000:8000 -v openeasd-smoke:/data --cap-add=NET_RAW \
+  -e SECRET_KEY="$(openssl rand -hex 32)" -e DB_PASSWORD="$(openssl rand -hex 24)" \
+  -e DEBUG=False -e ALLOWED_HOSTS=localhost ghcr.io/cybersecify/openeasd:vX.Y.Z
+# → http://localhost:8000 : login, run one scan, check the feature.
+# Then: docker rm -f openeasd-smoke && docker volume rm openeasd-smoke
 ```
 
-**4 — Promote.** Bump the **single source of truth** — `newTag` in
-`k8s/kustomization.yaml` — to the version you just smoke-tested, then apply:
+(The old `just deploy-dev` recipe was removed. For the 3-tier path, `just up`
+builds `web`/`worker` from source instead — those images are not published.)
+
+**4 — Promote.** The k8s manifests use the 3-tier `openeasd-web` / `openeasd-worker`
+images, which CI no longer publishes — build them from the Dockerfile `web` /
+`worker` targets at the release tag and push them to your own registry first.
+Then bump the **single source of truth** — `newTag` in
+`k8s/kustomization.yaml` — to that version and apply:
 
 ```bash
 # edit k8s/kustomization.yaml:  newTag: vX.Y.Z   (both web + worker)
@@ -229,7 +238,7 @@ Or: `docker compose -f docker-compose.singleimage.yml up -d --build` (reads `.en
 | `OPENEASD_PROFILE` | no | `auto`/`low`/`balanced`/`high` |
 
 - **First login:** `admin` / `admin`, forced through a password change.
-- **Startup** takes ~20-50s cold (initdb, migrate, collectstatic, admin, honcho).
+- **Startup** takes ~20-50s cold (initdb, migrate, collectstatic, admin, tool healthcheck, honcho).
 - **Active scans** (nmap/naabu raw sockets) need `--cap-add=NET_RAW` on `docker run`
   (set in the compose file); passive scans do not.
 - **HTTPS:** put a TLS-terminating reverse proxy (Caddy/nginx/Cloudflare) in front
@@ -274,7 +283,7 @@ Notes specific to the **single image** (embedded Postgres + web + worker):
 |---|---|
 | Task runner | `justfile` (primary) · `Makefile` (same core recipes) |
 | Env config | `.env` (gitignored) ← template `.env.example` |
-| Python / version | `pyproject.toml`, `.python-version` (3.12), `uv.lock` |
+| Python / version | `pyproject.toml`, `.python-version` (3.14), `uv.lock` |
 | DB / app settings | `openeasd/settings/base.py` (`DB_*` / `DATABASE_URL`) |
 | Architecture | [`docs/03-system.md`](03-system.md) · decisions in [`docs/DECISIONS.md`](DECISIONS.md) |
 
@@ -318,7 +327,7 @@ the DBOS worker + Django is what tips a 1 GB box; runtime peak is
 | Symptom | Root cause | Fix | Guard |
 |---|---|---|---|
 | **Freeze** (box + web UI unresponsive for minutes) | ~500 MB startup template parse + runtime `c × bulk-size × per-host buffer` on a 1 GB host | `GOMEMLIMIT` soft heap cap **+** small `-bulk-size` per profile (low=5) — NOT `-severity` | `test_nuclei.py::test_go_memory_limit_applied_to_subprocess`, `::test_cmd_includes_memory_and_scope_flags`; `test_settings_security.py::test_bulk_size_scales_down_on_low_profile` |
-| **Timeout** (wall hit, findings discarded) | Template *execution*: targets × executed templates ÷ polite rate | Give nuclei TIME to finish (6h `NUCLEI_TIMEOUT`, 24h worker/watchdog) rather than capping its output; `-type http` + `-max-host-error` trim wasted work. AND if the wall still hits, **deliver the partial findings** nuclei already wrote (`run_capped` carries them on `TimeoutExpired.output`; both collectors parse + return them) instead of discarding them for a false 0 | `test_nuclei.py::test_timeout_delivers_partial_findings`, `test_nuclei_network.py::test_collect_timeout_delivers_partial_findings`, `::test_cmd_includes_memory_and_scope_flags` |
+| **Timeout** (wall hit, findings discarded) | Template *execution*: targets × executed templates ÷ polite rate | Give nuclei TIME to finish (6h `NUCLEI_TIMEOUT`, 24h worker/watchdog) rather than capping its output; `-type http` + `-max-host-error` trim wasted work. AND if the wall still hits, **deliver the partial findings** nuclei already wrote (`run_capped` carries them on `TimeoutExpired.output`; both collectors parse + return them) instead of discarding them for a false 0 | `test_nuclei.py::test_timeout_delivers_partial_findings`, `test_nuclei_network.py::test_collect_timeout_delivers_partial_findings`, `test_nuclei.py::test_cmd_includes_memory_and_scope_flags` |
 | **Low value / noise** | `info` tech-detect templates are already covered by httpx `-tech-detect` + web_checker; they bury real findings | Scope to `critical,high,medium(,low)` per profile (`NUCLEI_SEVERITY`). NOTE: this also drops the unique `exposures` bucket (.git/.env/backups/tokens) — a value gap; re-including it needs a memory-safe second pass (`-include-tags` does NOT override `-severity` on v3.2.9, verified) — deferred | `test_settings_security.py::TestResourceProfile` |
 | **Wedge / lost findings** | `nuclei_network` used plain `subprocess.run` (no process-group kill) → an escaped interactsh helper could hold the pipe and hang the worker | Both nuclei collectors now use the shared `run_capped` (temp-file redirect + `killpg`) | `test_nuclei.py::TestRunProcessGroupKill` |
 | **Empty output** | The target **dropped the scanner's probes** → httpx returned 0 live URLs → nuclei had nothing to scan | Coverage/blocking problem, not nuclei — surfaced by the coverage-regression finding + `partial` status | `test_coverage_regression.py` |

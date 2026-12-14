@@ -21,7 +21,7 @@ class MyToolConfig(AppConfig):
     tool_meta = {
         "label": "My Tool",
         "runner": "apps.my_tool.scanner.run_my_tool",
-        "phase": 7,
+        "phase": 8,
         "phase_group": "Network Exposure",
         "requires": ["naabu"],          # tools that must run before yours
         "produces_findings": True,      # False = produces assets, not findings
@@ -107,8 +107,8 @@ queryable.
 **Common field mistakes to avoid**
 
 - `extra=` not `extras=` — the JSONField is named `extra` (no `s`)
-- `port=` takes a `Port` FK instance, not an integer — use `port_number=` for the integer
-- `url=` takes a `URL` FK instance from `apps.web_assets`
+- `port=` takes a `Port` FK instance, not an integer — store the integer in `extra["port_number"]` (`Finding.port_number` is a read-only property over it)
+- `url=` takes a `URL` FK instance from `apps.core.data.web_assets`
 
 ### Required tests for new tool PRs
 
@@ -134,8 +134,8 @@ will be asked to add them before merge. Cover at minimum:
 - Happy path: findings are persisted to DB and returned
 
 Use `@pytest.mark.django_db` for tests that touch the database.
-See `tests/unit/test_ssh_checker.py` (34 tests) or
-`tests/unit/test_takeover_check.py` (35 tests) as reference.
+See `tests/unit/test_ssh_checker.py` or
+`tests/unit/test_takeover_check.py` as reference.
 
 ## Other ways to help
 
@@ -245,8 +245,9 @@ uv run manage.py dbos_worker
 ```
 
 The app runs at `http://localhost:8001`. There is no frontend build step or
-Node dependency. Default login on a fresh DB is `admin` / `admin`; you are
-forced to change the password on first login.
+Node dependency. A fresh local DB has no user — create one with `make createsuperuser`
+(the `admin` / `admin` bootstrap account with a forced password change exists
+only in the Docker entrypoints).
 
 External tools (`subfinder`, `dnsx`, `naabu`, `httpx`, `katana`, `nuclei`,
 `amass`, `nmap`) need to be on `PATH`. Easiest install is the
