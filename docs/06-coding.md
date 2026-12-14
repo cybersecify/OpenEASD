@@ -26,9 +26,9 @@ locally with `just ci` before opening a PR.
 ## 1. Layout & layering
 
 - Code lives under `apps/`, split into **`apps/core/`** (infrastructure) and
-  **`apps/<tool>/`** (the 30 registered scanner tools). Core is further grouped
+  **`apps/<tool>/`** (29 of the 30 registered scanner tools; the 30th, `service_detection`, lives in the engine). Core is further grouped
   into `console/` (dashboard/insights/reports/notifications/ai/credentials),
-  `engine/` (scans/workflows/durable/scheduler), and `data/` (models). The served
+  `engine/` (scans/workflows/durable/scheduler/service_detection, plus the `verification/` sub-package), and `data/` (models). The served
   UI is the top-level `apps/mvp` app. Django labels are unchanged — the nesting is organisational.
 - **Tools never import from each other.** Shared data flows only through the DB
   models in `apps/core/data/` (`assets`, `web_assets`, `findings`,
@@ -38,9 +38,10 @@ locally with `just ci` before opening a PR.
   citing the rule. This keeps tools independently testable and the import graph
   acyclic.
 - **Leaf-module discipline in the engine.** `apps/core/engine/durable/constants.py`
-  and `client.py` import nothing from their own package, so the web process can
-  enqueue work by name without importing `workflows.py` (which pulls in DBOS).
-  Keep enqueue-only code separate from workflow-definition code.
+  imports nothing from its own package and `client.py` imports only `constants`.
+  Note the web enqueue path does **not** yet stay DBOS-free: `scans/tasks.py::run_scan_task`
+  imports `enqueue_scan` from `workflows.py` (which pulls in DBOS). Keep new
+  enqueue-only code separate from workflow-definition code.
 
 ---
 
@@ -58,9 +59,9 @@ class MyToolConfig(AppConfig):
     verbose_name = "My Tool"
     default_auto_field = "django.db.models.BigAutoField"   # set it — don't omit
     tool_meta = {
-        "label": "my_tool",
+        "label": "My Tool",                               # display name (the registry key is the app label)
         "runner": "apps.my_tool.scanner.run_my_tool",   # dotted path
-        "phase": 7,                                       # execution order (int)
+        "phase": 8,                                       # execution order (int)
         "phase_group": "Network Exposure",                # display category (str)
         "requires": ["naabu"],                            # upstream tool labels
         "produces_findings": True,
@@ -98,7 +99,7 @@ class MyToolConfig(AppConfig):
 
 All tools write to the single unified `apps.core.data.findings.Finding`:
 
-- Always set: `session`, `source` (= tool label), `check_type`, `severity`
+- Always set: `session`, `source` (= the tool's app label / registry key), `check_type`, `severity`
   (`critical|high|medium|low|info`), `title`, `description`, `remediation`,
   `target`. Link asset FKs where relevant (`subdomain`/`ip_address`/`port`/`url`).
 - **Tool-specific fields go in the `extra` JSONField** (`default=dict`), surfaced
@@ -201,7 +202,7 @@ HTTP data export. Do not add `/api/` endpoints.
   "clean."**
 - Fail-graceful side effects (asset rollup, AI hooks) are wrapped so they can
   never change a scan's outcome, with an explicit comment saying so.
-- **Cancellation is cooperative**: `/stop` flips the session to `cancelled` in the
+- **Cancellation is cooperative**: `POST /scan/<uuid>/cancel/` flips the session to `cancelled` in the
   DB; the runner re-reads status between phase groups and marks the rest
   `skipped` (a running phase finishes first). Finalize is skipped for cancelled
   sessions.
@@ -217,7 +218,7 @@ HTTP data export. Do not add `/api/` endpoints.
 - **FK cascade rule**: deleting a `Domain` wipes all its data (CASCADE chains).
   Links that must **outlive** their referent use `SET_NULL` **paired with an
   immutable identity copy** so the audit trail survives deletion — e.g.
-  `Finding.asset` (SET_NULL) + `finding_key`; `AIInvocation.session` (SET_NULL) +
+  `AITriageItem.finding` (SET_NULL) + `finding_key`; `AIInvocation.session` (SET_NULL) +
   `session_uuid`.
 - **Singletons** use `pk=1` + a classmethod `get()` over `get_or_create(pk=1)`
   (`ToolCredentials`, `NotificationConfig`, `AISettings`).
@@ -240,12 +241,14 @@ HTTP data export. Do not add `/api/` endpoints.
 - `is_passive_tool_set` is **conservative**: an empty set is *not* passive, an
   unknown tool defaults to active, and one active tool makes the whole set active.
 - The gate lives in `apps/mvp/views.py::scan_start` (`_workflow_is_passive` +
-  `DomainAuthorization.is_authorized`): only an immediate
-  (`schedule_type="now"`) **all-passive** scan bypasses authorization. Every
+  `DomainAuthorization.is_authorized`): only a manual scan whose
+  workflow is **all-passive** bypasses authorization. Every
   scheduled scan and any active tool keeps the gate. The scheduler and the AI
   agent (`guard.gate_subscan_tools`) **re-check authorization at execution time**
-  — a revoked authorization can never scan. All three sites resolve authorization
-  through the single `DomainAuthorization.is_authorized(domain)` classmethod (F3).
+  — a revoked authorization can never scan. The view, the AI guard and the
+  verifier resolve authorization through `DomainAuthorization.is_authorized(domain)`;
+  the scheduler uses its own equivalent `_is_authorized` /
+  `authorization__isnull=False` filter (`scheduler.py`).
 
 ### 7.2 Secrets at rest
 
@@ -310,7 +313,7 @@ HTTP data export. Do not add `/api/` endpoints.
   ORM reads) — no serializers, no API round-trip, no DRF/Ninja schemas for the UI.
 - **Session auth** (`login_required`-style); the forced change-password gate is
   `apps/mvp/middleware.py::MustChangePasswordMiddleware`. Keep the same authorization
-  rules as the engine: passive-only `now` scans bypass `DomainAuthorization`, anything
+  rules as the engine: passive-only manual scans bypass `DomainAuthorization`, anything
   active requires it.
 - **HTMX partials** for live regions (scan progress polled every 3s, filterable
   findings table); vendored Bulma + HTMX, no CDN, no build step.
@@ -447,11 +450,11 @@ blockers. Fixed items are struck through with the PR that closed them.
   `apps/core/constants.py` (`SEVERITY_RANK` / `SEVERITY_LEVELS`, imported by
   scans/insights/dispatcher). The last straggler, `ai/context.py`'s private
   `_SEVERITY_ORDER`, now uses the shared `SEVERITY_RANK` too (FIXED #457). Still
-  open: the `source:check_type:title` identity key is built inline in three
-  places (reports/views.py ×2, dispatcher.py) — a small shared helper.
+  open: the `source:check_type:title` identity key is built inline in several
+  places (reports/views.py ×3, dispatcher.py, scans/pipeline.py, ai/triage.py) — a small shared helper.
 - **F-misc — stale comments / config drift**: ~~`nuclei` timeout comments say
   "30m→2h" but the value is 6h~~ (FIXED #457); ~~`asn_cluster` comment says
   "Prioritization" but `phase_group="Brand Threat"`~~ (FIXED #457); ~~several
   tool `apps.py` omit `default_auto_field`~~ (FIXED #448); *Separately surfaced:* the nuclei wall-clock cap is 6h
-  while the worker/watchdog budget is ~4h — a real value question, not a comment
+  while the no-progress watchdog defaults to 60 min (`SCAN_NO_PROGRESS_MINUTES`; the overall budget is 24h) — a real value question, not a comment
   tidy; left for a dedicated look.

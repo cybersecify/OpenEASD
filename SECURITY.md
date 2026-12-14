@@ -55,7 +55,7 @@ UI (`apps/mvp`), the workflow runner, the Docker image, the Kubernetes
 manifests, the session-auth flow, the way we shell out to external tools, etc.
 
 Examples of what we'd treat as security issues:
-- Authentication bypass on the API or web UI
+- Authentication bypass on the web UI or report export
 - Command/SQL/template injection
 - Server-side request forgery in scan target handling
 - Cross-site scripting in the dashboard

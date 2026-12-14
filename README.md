@@ -16,7 +16,7 @@ Use it as a **red teamer** to map external surface fast on targets you're author
 
 OpenEASD wraps the open-source recon tools security teams already use: `subfinder`, `amass`, `alterx`, `dnsx`, `subzy`, `cloud_enum`, `naabu`, `nmap`, `httpx`, `gau`, `katana`, `nuclei`, `gitleaks`, behind a single web UI with scheduling, alerts, and findings tracking. Thirty tools across DNS/DNSSEC, historical DNS records (passive; A/AAAA/MX a domain has resolved to over time), email (SPF/DMARC/DKIM/MTA-STS/open-relay), TLS, SSH, ports, CVEs, subdomain takeover, ASN/IP-range discovery, historical URLs, cloud assets, exposed secrets in JavaScript, leaked secrets in public GitHub (passive; searches GitHub's code-search API for the org's committed credentials and runs gitleaks over the hits — bring-your-own GitHub token), public-source infrastructure exposure (passive; internal hostnames, cloud buckets, and API endpoints leaked in the org's public GitHub repos), infostealer-log exposure (via Hudson Rock's keyless Cavalier API), data-breach exposure (passive; free XposedOrNot tier out of the box, authoritative with a bring-your-own Have I Been Pwned key), Shodan-sourced exposure (passive; free InternetDB tier out of the box, richer with a bring-your-own Shodan key), lookalike / TLD-squat domain detection (passive; phishing infrastructure and brand abuse targeting your domain), technology fingerprinting, web hygiene, and CVE prioritisation (EPSS + CISA KEV). Run a **passive scan** (public-source only, no authorization needed) or an **active scan** (probes the target, authorization required). Self-hosted, MIT-licensed, one `docker run` (single image). Results stay on your machine — unless you enable the optional Cloudflare Workers AI analysis (off by default, explicit consent required), which sends finding data to your own Cloudflare account.
 
-Optionally, OpenEASD can rank each scan's findings by exploitability and explain why (a "fix these first" list with per-finding rationale), schedule targeted follow-up scan steps based on what was found, and write plain-language report and alert summaries — using Cloudflare Workers AI with your own account (credentials saved in Django admin (AI settings), or via `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` env vars). Off by default; enabling it requires explicit consent in the UI, every call is audit-logged (never the prompt or response contents), and active follow-up scanning still requires the same domain authorization as manual scans.
+Optionally, OpenEASD can rank each scan's findings by exploitability and explain why (a "fix these first" list with per-finding rationale), schedule targeted follow-up scan steps based on what was found, and write plain-language report and alert summaries — using Cloudflare Workers AI with your own account (credentials saved in Django admin (AI settings), or via `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` env vars). Off by default; it runs only once an operator enables it and records consent (in Django admin, AI settings — there is no UI page for it yet), every call is audit-logged (never the prompt or response contents), and active follow-up scanning still requires the same domain authorization as manual scans.
 
 Built by [Rathnakara GN](https://www.linkedin.com/in/rathnakaragn/) and [Ashok Kamat](https://www.linkedin.com/in/ashokskamat/) of [Cybersecify](https://cybersecify.com), the same tool we run in engagements and on our own infrastructure.
 
@@ -38,11 +38,11 @@ OpenEASD is not a compliance product and does not make anyone certified. What it
 
 | What an auditor asks for | Where it comes from |
 | --- | --- |
-| Scanning happens on a defined cadence | Per domain monitoring (6h / 12h / 24h / 48h / weekly) plus one time and recurring schedules, with every run recorded |
-| An inventory of internet facing assets | Persistent asset inventory (Django admin): subdomains, IPs, ports and URLs deduplicated across scans, each with first seen, last seen, and active or gone status |
+| Scanning happens on a defined cadence | Per domain monitoring (6h / 12h / 24h / 48h / weekly) plus a daily scheduled scan, with every run recorded |
+| An inventory of internet facing assets | Persistent asset inventory (stored in the database; no UI page yet): subdomains, IPs, ports and URLs deduplicated across scans, each with first seen, last seen, and active or gone status |
 | Findings ranked by real world risk | Severity enriched with EPSS exploit probability and CISA KEV flags, plus an exposure score and grade with movement against the previous scan |
 | Evidence that findings get triaged and closed | Issue status (open, acknowledged, in progress, resolved, false positive, accepted risk) with owner, resolution note, first seen, last seen and resolved date |
-| Something you can hand over | Per scan CSV export, including the Issue Register |
+| Something you can hand over | Per scan CSV export of findings; the Issue Register is tracked on the Issues page |
 | Authority to scan the target | Each domain carries a recorded authorization (owner, written consent or bug bounty) with who gave it and when, enforced server side before any active scan |
 
 Control references that usually apply: ISO/IEC 27001:2022 Annex A 8.8 (technical vulnerability management) and A 5.9 (inventory of information and other associated assets); SOC 2 Trust Services Criteria CC7.1 (detection and monitoring) and CC6.6 (boundary protection). Auditors word their requests differently, so treat this as a starting point, not a mapping to cite.
@@ -70,13 +70,15 @@ its maintainer's official source. No repackaging, no mirroring:
 | `gitleaks` | [github.com/gitleaks/gitleaks](https://github.com/gitleaks/gitleaks) (MIT, signed releases) |
 | `nmap` | `apt-get install nmap` (Ubuntu 24.04 official) |
 
-Verbatim install commands are in the [Dockerfile](Dockerfile); every
-version is pinned. To verify a binary, pull the same version directly
+Verbatim install commands are in the [Dockerfile](Dockerfile); the
+binary versions are pinned (`cloud_enum` is the exception — it is installed
+from its upstream git default branch). To verify a binary, pull the same version directly
 from the upstream URL; it should byte-match what ships in the image.
 
 ### How the image is built
 
-Every push to `main` and every `v*` tag triggers
+Every push to `main` (except docs-only changes) and every `v*` tag, plus a
+weekly scheduled run that refreshes the baked nuclei templates, triggers
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml), which builds
 the `linux/amd64` single image and publishes to
 `ghcr.io/cybersecify/openeasd`. The build is reproducible from the
@@ -99,11 +101,16 @@ docker buildx imagetools inspect ghcr.io/cybersecify/openeasd:latest --format '{
 - **No telemetry.** OpenEASD doesn't phone home, doesn't check for
   updates, doesn't send your scan results anywhere.
 - **No auto-update.** The version you pulled is the version that runs.
-- **No external callbacks during scans**: the only network traffic is
-  the scan itself, originating from the tools shipped in the image.
+- **No callbacks to us during scans**: the only network traffic is the
+  scan itself, originating from the tools shipped in the image. That
+  includes the third-party intelligence sources the passive tools query
+  (certificate-transparency and subdomain feeds, public DNS resolvers,
+  RDAP, web archives, Shodan InternetDB, CISA KEV and FIRST EPSS,
+  XposedOrNot / HIBP, Hudson Rock, the GitHub API).
 
-Block all egress at your firewall (except what's needed to reach scan
-targets) and OpenEASD continues to work.
+Block all other egress at your firewall and OpenEASD continues to work;
+a tool whose data source is blocked simply returns nothing (every such
+tool is fail-graceful).
 
 ### Continuous security checks
 
@@ -188,17 +195,17 @@ Open http://localhost:8000 → log in with `admin` / `admin` (you'll be forced t
 - **Automated pipeline**: 30-tool scan workflow from domain to findings
 - **Network attack surface scanning**: CVEs, TLS/cert issues, SSH config, network protocol vulnerabilities
 - **CVE prioritisation**: EPSS exploit-probability scores + CISA KEV (known-exploited-in-the-wild) flags enrich CVE findings in place, so you triage by real-world risk rather than severity alone
-- **Dynamic workflows**: predefined scan modes (Passive Light/Deep, Active Light, Full) plus a custom tool selection per scan
-- **Tool auto-registration**: Add new tools with zero core modification
+- **Dynamic workflows**: predefined scan modes (Passive Light/Deep, Active Light, Full) plus any custom workflow (a saved tool subset, defined in Django admin) selectable at scan start
+- **Tool auto-registration**: Add new tools without changing core code (register the app in `INSTALLED_APPS` and add it to the Full Scan workflow migration)
 - **Live scan progress**: Real-time pipeline status with per-tool step tracking
 - **Scan stop/cancel**: Graceful cancellation between tool steps
 - **Unified findings**: All tools write to a single Finding model with lifecycle tracking
-- **Asset inventory**: A persistent, deduplicated view of your attack surface across scans — every subdomain/IP/port/URL with first-seen / last-seen / active-or-gone status; pivot from any asset to its findings and scan history (persistent inventory, browsable in Django admin)
+- **Asset inventory**: A persistent, deduplicated view of your attack surface across scans — every subdomain/IP/port/URL with first-seen / last-seen / active-or-gone status; each finding links back to its asset (stored in the database; there is no inventory page in the UI or Django admin yet)
 - **Continuous monitoring**: Per-domain rescans on a configurable schedule (6h / 12h / 24h / 48h / weekly)
-- **Subscan**: Re-run specific tools on existing scan assets without full rediscovery
+- **Subscan**: Re-run specific tools on existing scan assets without full rediscovery (an engine capability used by the optional AI follow-up agent; there is no manual trigger in the UI)
 - **Reports**: CSV export
 - **Alerts**: Slack and Teams webhooks with configurable severity threshold; alert history in Django admin
-- **Scheduling**: One-time, recurring, and daily automated scans
+- **Scheduling**: A daily automated scan plus per-domain monitoring (one-time and recurring user schedules exist in the engine but have no UI to create them)
 - **Domain authorization enforcement**: Each domain requires a recorded authorization (owner / written consent / bug bounty) before an active scan can start; passive-only scans are exempt. Enforced server-side in the scan-start view
 - **Session auth**: Django session login; the default `admin/admin` must be changed on first login
 
@@ -278,8 +285,9 @@ means "clean", never "silently blocked".
 
 The AI stage runs only when Cloudflare Workers AI credentials are provided
 (saved in Django admin (AI settings), or `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN`
-env vars) **and** an operator enables it with explicit consent. With it off — the
-default — the pipeline ends at Phase 13 and nothing leaves your machine. Every AI
+env vars) **and** an operator enables it and records consent (Django admin, AI
+settings). With it off — the default — the pipeline ends at Phase 13 and no scan
+data is sent to an AI provider. Every AI
 call is recorded in an audit log (time, scan, purpose, model, token counts,
 finding IDs); prompt and response contents are never stored.
 
@@ -331,7 +339,7 @@ docker compose up -d --build
 ```
 
 - `db` — PostgreSQL 17 (app data + the DBOS durable-execution schema)
-- `web` — the slim `openeasd-web` image (server-rendered UI + synchronous CSV reports; no scanner tools)
+- `web` — the slim `openeasd-web` image (server-rendered UI + synchronous CSV reports; no scanner binaries — the only scanner code present is the Python `cloud_enum` package)
 - `worker` — the `openeasd-worker` image (DBOS worker + the full scanner matrix, `NET_RAW`)
 
 > **For internet-facing or scaled deployments, run all three tiers.** Keeping
@@ -373,14 +381,14 @@ docker compose up -d --build   # the db volume persists all data
 | `SECRET_KEY` | insecure default | Django secret key; **set this in production** |
 | `FIELD_ENCRYPTION_KEY` | *(derived from `SECRET_KEY`)* | Optional Fernet key (urlsafe-base64, 32 bytes) encrypting BYOK API keys/webhooks at rest. Set it to decouple secret encryption from `SECRET_KEY` rotation; changing the effective key makes stored secrets unreadable (re-enter them) |
 | `ALLOWED_HOSTS` | `localhost,127.0.0.1` | Comma-separated hostnames (add your server IP/domain) |
-| `CSRF_TRUSTED_ORIGINS` | *(none)* | Required if accessing via a domain, e.g. `https://openeasd.example.com` |
+| `CSRF_TRUSTED_ORIGINS` | `http://localhost:8001,http://127.0.0.1:8001` | Required if accessing via a domain, e.g. `https://openeasd.example.com` |
 | `DEBUG` | `False` | Set `True` only for local development |
-| `DB_HOST` / `DB_PORT` / `DB_NAME` / `DB_USER` / `DB_PASSWORD` | `db` / `5432` / `openeasd` / `openeasd` / — | PostgreSQL connection (or set `DATABASE_URL`) |
+| `DB_HOST` / `DB_PORT` / `DB_NAME` / `DB_USER` / `DB_PASSWORD` | `127.0.0.1` / `5432` / `openeasd` / `openeasd` / `openeasd` | PostgreSQL connection (or set `DATABASE_URL`). Compose sets `DB_HOST=db`; the default password is rejected when `DEBUG=False` |
 | `DBOS_SCAN_CONCURRENCY` | `2` | Max scans executing at once (Postgres has no single-writer lock) |
 | `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN` | *(none)* | Optional AI analysis (or set in Django admin, AI settings) |
-| `SLACK_WEBHOOK_URL` | *(none)* | Slack incoming webhook for scan alerts (can also be set in Django admin, Notification config) |
-| `MS_TEAMS_WEBHOOK_URL` | *(none)* | Teams incoming webhook for scan alerts (can also be set in Django admin, Notification config) |
-| `ALERT_SEVERITY_THRESHOLD` | `high` | Minimum severity to trigger alerts; overridden by the Notification config in Django admin |
+| `SLACK_WEBHOOK_URL` | *(none)* | Slack incoming webhook for scan alerts |
+| `MS_TEAMS_WEBHOOK_URL` | *(none)* | Teams incoming webhook for scan alerts |
+| `ALERT_SEVERITY_THRESHOLD` | `high` | Minimum severity to trigger alerts |
 | `SCAN_DAILY_HOUR` | `2` | Hour for daily scheduled scans (24h, in `TIME_ZONE`) |
 | `SCAN_DAILY_MINUTE` | `0` | Minute for daily scheduled scans |
 | `REPORT_CTA_URL` | *(none)* | Optional URL appended to CSV reports. Renders only when both `REPORT_CTA_URL` and `REPORT_CTA_TEXT` are set |
@@ -388,19 +396,37 @@ docker compose up -d --build   # the db volume persists all data
 
 ### Kubernetes
 
-Manifests are in `k8s/`. Requires a cluster with an nginx Ingress controller.
+Manifests are in `k8s/`. The Service is a `NodePort` (30808) meant to sit behind
+a TLS-terminating reverse proxy on the host; `k8s/ingress.yaml` is provided but is
+**not** part of the kustomize base — add it (and an nginx Ingress controller) only
+if you want in-cluster ingress.
 
-**1. Set your secret**
+**1. Build and push the images**
 
-Edit `k8s/secret.yaml` and replace `REPLACE_WITH_OPENSSL_RAND_HEX_32` with a real key:
+The manifests use the 3-tier `openeasd-web` / `openeasd-worker` images, which are
+**no longer published to GHCR** (only the single image is). Build them from the
+Dockerfile `web` / `worker` targets, push them to a registry your cluster can
+pull from, and point `k8s/kustomization.yaml` at them (`images[].newName` /
+`newTag` — the committed `newTag` is an old release and will not pull).
+
+**2. Create the secret (out-of-band)**
+
+`k8s/secret.yaml` is a template and is deliberately **not** in the kustomize
+base, so `kubectl apply -k` never creates or overwrites it. It holds `SECRET_KEY`,
+the real `ALLOWED_HOSTS` / `CSRF_TRUSTED_ORIGINS` (the values in
+`k8s/configmap.yaml` are placeholders that the secret overrides), and
+`DB_PASSWORD`, which the PostgreSQL StatefulSet reads from the same secret:
 
 ```bash
-openssl rand -hex 32
+kubectl create secret generic openeasd-secret -n default \
+  --from-literal=SECRET_KEY="$(openssl rand -hex 32)" \
+  --from-literal=DB_PASSWORD="$(openssl rand -hex 24)" \
+  --from-literal=ALLOWED_HOSTS="your.host,openeasd.local,localhost" \
+  --from-literal=CSRF_TRUSTED_ORIGINS="https://your.host"
 ```
 
-**2. Set your domain**
-
-Edit `k8s/configmap.yaml` (`ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`) and `k8s/ingress.yaml` (`host`) to match your domain.
+Keep `openeasd.local` in `ALLOWED_HOSTS` — the readiness/liveness probes send it
+as the `Host` header.
 
 **3. Deploy**
 
@@ -408,20 +434,20 @@ Edit `k8s/configmap.yaml` (`ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`) and `k8s/ing
 kubectl apply -k k8s/
 ```
 
-**4. Update to latest image**
+**4. Update**
 
-```bash
-kubectl rollout restart deployment/openeasd-web deployment/openeasd-worker -n default
-```
+Bump `images[].newTag` in `k8s/kustomization.yaml` to the new version and
+re-apply. (`kubectl rollout restart` alone does not pick up a new image: tags are
+pinned and `imagePullPolicy` is `IfNotPresent`.)
 
 #### Architecture
 
-Three tiers, each its own workload — a default deploy is **3 pods** (logs → stdout, no PVC):
+Three tiers, each its own workload — a default deploy is **3 pods** (app logs → stdout; the only PVC is PostgreSQL's):
 
 | Workload | Command | Resources |
 |---|---|---|
 | `openeasd-web` Deployment | init (migrations/admin) → `gunicorn` (2 workers) | 256Mi–512Mi, no `NET_RAW`, Service → :8000 |
-| `openeasd-worker` Deployment | `manage.py dbos_worker` | 512Mi–4Gi, `NET_RAW` for nmap/naabu, no Service |
+| `openeasd-worker` Deployment | `manage.py dbos_worker` | 1Gi–4Gi, `NET_RAW` for nmap/naabu, no Service |
 | `openeasd-postgres` StatefulSet | PostgreSQL 17 | 10Gi PVC |
 
 Only the `openeasd-web` Deployment runs migrations (its initContainer); the `openeasd-worker` Deployment waits for them via the role-aware entrypoint (`OPENEASD_ROLE=worker` → `migrate --check`), so there's no DDL race.
@@ -447,12 +473,13 @@ troubleshooting): [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
 
 ## CI/CD
 
-GitHub Actions runs on every push to `main` and `v*` tags:
-- **pytest**: fast test suite (~1,730 tests, excludes the 42 slow DNS/RDAP tests in `test_domain_security.py`)
+GitHub Actions runs on every pull request, every push to `main` (docs-only pushes are skipped), `v*` tags, and a weekly schedule:
+- **ruff**: lint
+- **pytest**: fast test suite (~1,820 tests, excludes the 42 slow DNS/RDAP tests in `test_domain_security.py`) with an 80% coverage gate
 - **bandit**: Python SAST scan
 - **pip-audit**: dependency CVE scan
 - **Docker build**: amd64 smoke-build on pull requests only
-- **Publish to GHCR**: the single image `ghcr.io/cybersecify/openeasd` (`amd64`) published on every `main` push and version tags
+- **Publish to GHCR**: the single image `ghcr.io/cybersecify/openeasd` (`amd64`) published on every `main` push, the weekly run, and version tags; a version tag also creates the GitHub Release from its `CHANGELOG.md` section
 
 ## HTTP surface
 
@@ -466,7 +493,7 @@ session auth) served at `/`. The Django-Ninja REST API + JWT Bearer auth were re
 
 ## Adding a New Tool
 
-Create a tool app with `tool_meta` in its AppConfig; no core files to modify:
+Create a tool app with `tool_meta` in its AppConfig — no core code changes, just registration (see the checklist in [CONTRIBUTING.md](CONTRIBUTING.md)):
 
 ```python
 # apps/my_tool/apps.py
@@ -502,10 +529,10 @@ apps/my_tool/
 ## Running Tests
 
 ```bash
-# Fast tests (excludes slow DNS tests, ~1,730 tests)
+# Fast tests (excludes slow DNS tests, ~1,820 tests)
 uv run pytest tests/ --ignore=tests/unit/test_domain_security.py
 
-# All tests (~1,780 total, incl. the 42 slow DNS/RDAP tests)
+# All tests (~1,870 total, incl. the 42 slow DNS/RDAP tests)
 uv run pytest tests/
 ```
 
