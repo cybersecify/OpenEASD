@@ -16,6 +16,7 @@ import re
 import requests
 import urllib3
 from django.conf import settings
+from django.db.models import Case, IntegerField, Value, When
 
 logger = logging.getLogger(__name__)
 
@@ -111,7 +112,13 @@ def collect(session) -> list[dict]:
     # distinct — that split is intentional).
     all_urls = URL.objects.filter(session=session).select_related(
         "port", "subdomain"
-    ).order_by("source")  # "httpx" < "katana" alphabetically → httpx wins
+    ).annotate(
+        source_priority=Case(
+            When(source="httpx", then=Value(0)),
+            default=Value(1),
+            output_field=IntegerField(),
+        )
+    ).order_by("source_priority", "source", "url")
     seen_hosts: set[tuple] = set()
     urls = []
     for u in all_urls:

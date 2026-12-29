@@ -442,6 +442,12 @@ class TestWebCheckerCollector:
         URL.objects.create(session=sess, subdomain=sub, port=port,
                            url="https://www.example.com", host="www.example.com",
                            port_number=443, scheme="https", source="httpx")
+        # Archived URLs sort before httpx alphabetically. The canonical httpx
+        # root must still win the representative URL selection.
+        URL.objects.create(session=sess, subdomain=sub, port=port,
+                           url="https://www.example.com/old/archive/path",
+                           host="www.example.com", port_number=443,
+                           scheme="https", source="historical_urls")
         # Katana adds multiple crawled paths on the same host
         for path in ["/admin", "/login", "/api/docs"]:
             URL.objects.create(session=sess, subdomain=sub, port=port,
@@ -462,6 +468,7 @@ class TestWebCheckerCollector:
         # Only 1 fetch for www.example.com:443 despite 4 URLs in the session
         assert mock_get.call_count == 1
         assert len(results) == 1
+        assert results[0]["url"] == "https://www.example.com"
 
     def test_deduplicates_trailing_slash_and_missing_port_number(self):
         """A katana/gau URL with a trailing slash and no port_number must
